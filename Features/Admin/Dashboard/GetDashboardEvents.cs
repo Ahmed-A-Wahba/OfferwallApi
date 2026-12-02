@@ -3,7 +3,6 @@ using FluentValidation;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 using OfferwallApi.Infrastructure.Authorization;
-using OfferwallApi.Infrastructure.Interfaces;
 using OfferwallApi.Infrastructure.Messaging;
 using OfferwallApi.Infrastructure.Persistence;
 using OfferwallApi.Infrastructure.Results;
@@ -14,6 +13,8 @@ public static class GetDashboardEvents
 {
     [Authorize(Role = "Admin")]
     public sealed record Query(
+        DateTime? StartDate = null,
+        DateTime? EndDate = null,
         int Limit = 10
     ) : IQuery<Result<List<EventResponse>>>;
 
@@ -21,8 +22,12 @@ public static class GetDashboardEvents
         DateTime Time,
         string EventType,
         string Offer,
+        Guid UserId,
+        string UserDisplayId,
+        Guid PublisherId,
         string Publisher,
-        decimal Payout,
+        decimal PublisherPayout,
+        decimal Profit,
         string Status
     );
 
@@ -31,6 +36,11 @@ public static class GetDashboardEvents
         public Validator()
         {
             RuleFor(x => x.Limit).GreaterThan(0).LessThanOrEqualTo(50);
+
+            RuleFor(x => x.EndDate)
+                .GreaterThanOrEqualTo(x => x.StartDate!.Value)
+                .When(x => x.StartDate.HasValue && x.EndDate.HasValue)
+                .WithMessage("EndDate must be greater than or equal to StartDate.");
         }
     }
 
@@ -40,38 +50,86 @@ public static class GetDashboardEvents
     {
         public async Task<Result<List<EventResponse>>> Handle(Query request, CancellationToken cancellationToken)
         {
-            var recentConversions = await dbContext.Conversions
-                .AsNoTracking()
-                .Include(c => c.OfferCache)
-                .Include(c => c.User).ThenInclude(u => u.Partner)
+            // 1. بناء استعلام التحويلات (Conversions) وتطبيق فلاتر الوقت في SQL Server
+            var conversionsQuery = dbContext.Conversions.AsNoTracking();
+
+            if (request.StartDate.HasValue)
+                conversionsQuery = conversionsQuery.Where(c => c.CreatedAt >= request.StartDate.Value);
+
+            if (request.EndDate.HasValue)
+                conversionsQuery = conversionsQuery.Where(c => c.CreatedAt <= request.EndDate.Value);
+
+            var rawConversions = await conversionsQuery
                 .OrderByDescending(c => c.CreatedAt)
                 .Take(request.Limit)
-                .Select(c => new EventResponse(
+                .Select(c => new
+                {
                     c.CreatedAt,
-                    "CONVERSION",
-                    c.OfferCache.Name,
-                    c.User.Partner.CompanyName,
+                    OfferName = c.OfferCache != null ? c.OfferCache.Name : c.OfferId,
+                    c.UserId,
+                    PartnerId = c.User != null ? c.User.PartnerId : Guid.Empty,
+                    PublisherName = c.User != null && c.User.Partner != null ? c.User.Partner.CompanyName : "UNKNOWN",
+                    ShareRatio = c.User != null && c.User.Partner != null ? c.User.Partner.RevenueShareRatio : 1m,
                     c.Payout,
-                    c.Type.ToString().ToUpper()
-                ))
+                    Status = c.Type.ToString().ToUpper()
+                })
                 .ToListAsync(cancellationToken);
 
-            var recentClicks = await dbContext.Clicks
-                .AsNoTracking()
-                .Include(c => c.OfferCache)
-                .Include(c => c.User).ThenInclude(u => u.Partner)
+            var recentConversions = rawConversions.Select(c =>
+            {
+                decimal ratio = c.ShareRatio > 0 ? c.ShareRatio : 1m;
+                decimal profit = Math.Round((c.Payout / ratio) - c.Payout, 4);
+
+                return new EventResponse(
+                    Time: c.CreatedAt,
+                    EventType: "CONVERSION",
+                    Offer: c.OfferName,
+                    UserId: c.UserId,
+                    UserDisplayId: FormatUserId(c.UserId),
+                    PublisherId: c.PartnerId,
+                    Publisher: c.PublisherName,
+                    PublisherPayout: c.Payout,
+                    Profit: profit,
+                    Status: c.Status
+                );
+            });
+
+            // 2. بناء استعلام النقرات (Clicks) وتطبيق فلاتر الوقت في SQL Server
+            var clicksQuery = dbContext.Clicks.AsNoTracking();
+
+            if (request.StartDate.HasValue)
+                clicksQuery = clicksQuery.Where(c => c.CreatedAt >= request.StartDate.Value);
+
+            if (request.EndDate.HasValue)
+                clicksQuery = clicksQuery.Where(c => c.CreatedAt <= request.EndDate.Value);
+
+            var rawClicks = await clicksQuery
                 .OrderByDescending(c => c.CreatedAt)
                 .Take(request.Limit)
-                .Select(c => new EventResponse(
+                .Select(c => new
+                {
                     c.CreatedAt,
-                    "CLICK",
-                    c.OfferCache.Name,
-                    c.User.Partner.CompanyName,
-                    0.00m,
-                    "PENDING"
-                ))
+                    OfferName = c.OfferCache != null ? c.OfferCache.Name : c.OfferId,
+                    c.UserId,
+                    PartnerId = c.User != null ? c.User.PartnerId : Guid.Empty,
+                    PublisherName = c.User != null && c.User.Partner != null ? c.User.Partner.CompanyName : "UNKNOWN"
+                })
                 .ToListAsync(cancellationToken);
 
+            var recentClicks = rawClicks.Select(c => new EventResponse(
+                Time: c.CreatedAt,
+                EventType: "CLICK",
+                Offer: c.OfferName,
+                UserId: c.UserId,
+                UserDisplayId: FormatUserId(c.UserId),
+                PublisherId: c.PartnerId,
+                Publisher: c.PublisherName,
+                PublisherPayout: 0.00m,
+                Profit: 0.00m,
+                Status: "PENDING"
+            ));
+
+            // 3. دمج وترتيب الأحداث زمنياً
             var events = recentConversions
                 .Concat(recentClicks)
                 .OrderByDescending(e => e.Time)
@@ -79,6 +137,12 @@ public static class GetDashboardEvents
                 .ToList();
 
             return events;
+        }
+
+        private static string FormatUserId(Guid userId)
+        {
+            var str = userId.ToString();
+            return $"#USR-{str[..5].ToUpper()}";
         }
     }
 

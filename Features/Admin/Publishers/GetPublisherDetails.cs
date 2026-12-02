@@ -17,6 +17,7 @@ public static class GetPublisherDetails
 
     public sealed record Response(
         Guid PublisherId,
+        string Email,
         string TradingName,
         string LegalName,
         string? LogoUrl,
@@ -68,6 +69,7 @@ public static class GetPublisherDetails
                 .Select(p => new
                 {
                     p.PartnerId,
+                    p.Email,
                     p.CompanyName,
                     p.LegalName,
                     p.TradingName,
@@ -79,13 +81,12 @@ public static class GetPublisherDetails
                     p.Status,
                     p.CreatedAt,
 
-
-                    ContactName = p.ContactFullName ?? p.FullName,
+                    ContactName = p.ContactFullName ?? p.FullName ?? p.CompanyName,
                     ContactEmail = p.ContactEmail ?? p.Email,
                     ContactPhone = p.ContactPhoneNumber ?? p.PhoneNumber,
 
                     PayoutMethod = p.PayoutMethod.ToString(),
-                    TransferType = p.TransferType,
+                    p.TransferType,
                     p.BankName,
                     p.AccountNumber,
                     p.Iban,
@@ -96,13 +97,26 @@ public static class GetPublisherDetails
             if (publisher is null)
                 return Error.NotFound("Publisher.NotFound", "The requested publisher was not found.");
 
-
             string? rawAccount = !string.IsNullOrWhiteSpace(publisher.AccountNumber)
                 ? publisher.AccountNumber
                 : publisher.Iban;
 
+            PaymentMethodDto? paymentDto = null;
+            if (!string.IsNullOrWhiteSpace(publisher.PayoutMethod) || !string.IsNullOrWhiteSpace(publisher.TransferType))
+            {
+                paymentDto = new PaymentMethodDto(
+                    Type: !string.IsNullOrWhiteSpace(publisher.TransferType)
+                        ? publisher.TransferType
+                        : publisher.PayoutMethod!,
+                    BankName: publisher.BankName,
+                    AccountNumberMasked: MaskAccountNumber(rawAccount),
+                    SwiftCode: publisher.SwiftCode
+                );
+            }
+
             var response = new Response(
                 PublisherId: publisher.PartnerId,
+                Email: publisher.Email,
                 TradingName: publisher.TradingName ?? publisher.CompanyName,
                 LegalName: publisher.LegalName ?? publisher.CompanyName,
                 LogoUrl: publisher.LogoUrl,
@@ -124,17 +138,22 @@ public static class GetPublisherDetails
                     AvatarUrl: null
                 ),
 
-                Payment: new PaymentMethodDto(
-                    Type: !string.IsNullOrWhiteSpace(publisher.TransferType)
-                        ? publisher.TransferType
-                        : publisher.PayoutMethod,
-                    BankName: publisher.BankName,
-                    AccountNumberMasked: rawAccount,
-                    SwiftCode: publisher.SwiftCode
-                )
+                Payment: paymentDto
             );
 
             return response;
+        }
+
+        private static string? MaskAccountNumber(string? accountNumber)
+        {
+            if (string.IsNullOrWhiteSpace(accountNumber))
+                return null;
+
+            var trimmed = accountNumber.Trim();
+            if (trimmed.Length <= 4)
+                return "****" + trimmed;
+
+            return "**** **** " + trimmed[^4..];
         }
     }
 

@@ -551,6 +551,9 @@ namespace OfferwallApi.Infrastructure.Persistence.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
 
+                    b.Property<decimal?>("PaidAmount")
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<DateTime?>("PaidAt")
                         .HasColumnType("datetime2");
 
@@ -562,6 +565,9 @@ namespace OfferwallApi.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime>("PeriodStart")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("ProofUrl")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<int>("RedemptionCount")
                         .HasColumnType("int");

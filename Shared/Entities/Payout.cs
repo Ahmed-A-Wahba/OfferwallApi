@@ -7,6 +7,7 @@ public sealed class Payout
     public Guid PartnerId { get; set; }
 
     public decimal Amount { get; set; }
+    public decimal? PaidAmount { get; set; }
 
     public int RedemptionCount { get; set; }
 
@@ -21,6 +22,7 @@ public sealed class Payout
     public string? Notes { get; set; }
 
     public DateTime CreatedAt { get; set; }
+    public string? ProofUrl { get; set; }
 
     public Partner Partner { get; set; } = null!;
 }
